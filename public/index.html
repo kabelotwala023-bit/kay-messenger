@@ -7,6 +7,10 @@
   <meta name="apple-mobile-web-app-capable" content="yes"/>
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
   <meta name="apple-mobile-web-app-title" content="Kay-Messenger"/>
+  <meta name="mobile-web-app-capable" content="yes"/>
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
+  <link rel="apple-touch-icon" sizes="152x152" href="/icon-152.png"/>
+  <link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png"/>
   <link rel="manifest" href="/manifest.json"/>
   <title>Kay-Messenger</title>
   <link rel="stylesheet" href="style.css"/>
@@ -343,6 +347,17 @@
     </button>
   </div>
 
+</div>
+
+<!-- ══ INSTALL BANNER ══ -->
+<div id="install-banner" class="install-banner hidden">
+  <img src="/icon-192.png" class="install-banner-icon" alt=""/>
+  <div class="install-banner-text">
+    <strong>Install Kay-Messenger</strong>
+    <span>Add to your home screen</span>
+  </div>
+  <button id="install-btn" class="install-banner-btn">Install</button>
+  <button id="install-dismiss" class="install-banner-dismiss">✕</button>
 </div>
 
 <script src="/socket.io/socket.io.js"></script>

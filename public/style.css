@@ -742,7 +742,43 @@ body.in-chat #bottom-nav { display: none; }
   #bottom-nav { display: none; }
 }
 
-/* ══ CALENDAR FULL SCREEN ══ */
+/* ══ INSTALL BANNER ══ */
+.install-banner {
+  position: fixed; bottom: calc(90px + var(--safe-bottom));
+  left: 12px; right: 12px;
+  background: #1c1c1e;
+  border-radius: 18px;
+  padding: 14px 14px 14px 16px;
+  display: flex; align-items: center; gap: 12px;
+  z-index: 200;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.28);
+  animation: bannerIn 0.4s cubic-bezier(0.34,1.2,0.64,1);
+}
+.install-banner-icon {
+  width: 44px; height: 44px; border-radius: 12px; flex-shrink: 0;
+}
+.install-banner-text {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px;
+}
+.install-banner-text strong { font-size: 14px; font-weight: 700; color: #fff; }
+.install-banner-text span   { font-size: 12px; color: rgba(255,255,255,0.5); }
+.install-banner-btn {
+  background: var(--accent); color: #fff; border: none;
+  border-radius: 20px; padding: 9px 18px;
+  font-size: 14px; font-weight: 700; cursor: pointer;
+  font-family: inherit; flex-shrink: 0;
+  transition: background 0.15s, transform 0.12s;
+}
+.install-banner-btn:hover  { background: var(--accent-hover); }
+.install-banner-btn:active { transform: scale(0.93); }
+.install-banner-dismiss {
+  background: none; border: none; color: rgba(255,255,255,0.4);
+  font-size: 16px; cursor: pointer; padding: 4px; flex-shrink: 0;
+  transition: color 0.15s;
+}
+.install-banner-dismiss:hover { color: #fff; }
+
+/* ══ INSTALL BANNER ══ */
 .cal-screen {
   position: fixed; inset: 0;
   background: var(--surface);

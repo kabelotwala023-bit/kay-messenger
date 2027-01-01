@@ -1127,7 +1127,49 @@ reminderModal.addEventListener('pointerup', (e) => {
   if (e.target === reminderModal) reminderModal.classList.add('hidden');
 });
 
-// -- DELETE ACCOUNT --
+// ══ PWA INSTALL BANNER ══
+let deferredInstallPrompt = null;
+const installBanner   = document.getElementById('install-banner');
+const installBtn      = document.getElementById('install-btn');
+const installDismiss  = document.getElementById('install-dismiss');
+
+// Android / Chrome — catch the native prompt
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  // Only show if not already installed and not dismissed this session
+  if (!window.matchMedia('(display-mode: standalone)').matches) {
+    setTimeout(() => installBanner.classList.remove('hidden'), 3000);
+  }
+});
+
+installBtn.addEventListener('pointerup', async () => {
+  installBanner.classList.add('hidden');
+  if (deferredInstallPrompt) {
+    deferredInstallPrompt.prompt();
+    await deferredInstallPrompt.userChoice;
+    deferredInstallPrompt = null;
+  }
+});
+
+installDismiss.addEventListener('pointerup', () => {
+  installBanner.classList.add('hidden');
+});
+
+// iOS Safari — show manual instructions banner after 4s
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone;
+if (isIOS && !isStandalone) {
+  setTimeout(() => {
+    installBanner.classList.remove('hidden');
+    // Change button to show iOS instructions
+    installBtn.textContent = 'How?';
+    installBtn.addEventListener('pointerup', () => {
+      installBanner.classList.add('hidden');
+      alert('To install:\n1. Tap the Share button (□↑) at the bottom of Safari\n2. Scroll down and tap "Add to Home Screen"\n3. Tap "Add"');
+    }, { once: true });
+  }, 4000);
+}
 const deleteModal   = document.getElementById('delete-modal');
 const deleteConfirm = document.getElementById('delete-confirm');
 const deleteCancel  = document.getElementById('delete-cancel');
