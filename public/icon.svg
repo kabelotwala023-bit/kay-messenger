@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- Background -->
+  <rect width="100" height="100" rx="22" fill="#007AFF"/>
+
+  <!-- Two dots above -->
+  <circle cx="41" cy="22" r="4.5" fill="white"/>
+  <circle cx="57" cy="20" r="3.5" fill="white"/>
+
+  <!-- Vertical stem of k (rounded rectangle) -->
+  <rect x="34" y="30" width="14" height="48" rx="7" fill="white"/>
+
+  <!-- Upper arm of k -->
+  <path d="M46 52 Q52 42 62 36 Q66 33 68 36 Q70 39 67 42 Q58 47 48 55 Z" fill="white"/>
+
+  <!-- Lower arm of k -->
+  <path d="M46 56 Q54 60 62 70 Q66 75 63 78 Q59 80 56 76 Q48 66 45 58 Z" fill="white"/>
+</svg>

@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
+  <meta name="theme-color" content="#007aff"/>
+  <meta name="apple-mobile-web-app-capable" content="yes"/>
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+  <meta name="apple-mobile-web-app-title" content="Kay-Messenger"/>
+  <link rel="manifest" href="/manifest.json"/>
+  <title>Kay-Messenger</title>
+  <link rel="stylesheet" href="style.css"/>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet"/>
+</head>
+<body>
+
+<!-- ══ AUTH SCREENS ══ -->
+<div id="auth-screen">
+  <div class="auth-wrap">
+    <div class="auth-logo">
+      <img src="icon.svg" alt="Kay-Messenger" class="auth-icon"/>
+      <h1>Kay-Messenger</h1>
+      <p>Connect with everyone, everywhere</p>
+    </div>
+
+    <!-- Login -->
+    <div id="login-form" class="auth-form">
+      <h2>Welcome back</h2>
+      <div class="field">
+        <label>Username</label>
+        <input id="login-username" type="text" placeholder="Enter username" autocomplete="username"/>
+      </div>
+      <div class="field">
+        <label>Password</label>
+        <div class="pw-wrap">
+          <input id="login-password" type="password" placeholder="Enter password" autocomplete="current-password"/>
+          <button class="pw-toggle" data-target="login-password">👁</button>
+        </div>
+      </div>
+      <div id="login-error" class="auth-error hidden"></div>
+      <button id="login-btn" class="btn-primary">Log In</button>
+      <p class="auth-switch">Don't have an account? <a href="#" id="go-register">Sign up</a></p>
+    </div>
+
+    <!-- Register -->
+    <div id="register-form" class="auth-form hidden">
+      <h2>Create account</h2>
+      <div class="field">
+        <label>Display Name</label>
+        <input id="reg-display" type="text" placeholder="Your name"/>
+      </div>
+      <div class="field">
+        <label>Username</label>
+        <input id="reg-username" type="text" placeholder="Choose a username" autocomplete="username"/>
+      </div>
+      <div class="field">
+        <label>Password</label>
+        <div class="pw-wrap">
+          <input id="reg-password" type="password" placeholder="Choose a password" autocomplete="new-password"/>
+          <button class="pw-toggle" data-target="reg-password">👁</button>
+        </div>
+      </div>
+      <div id="reg-error" class="auth-error hidden"></div>
+      <button id="register-btn" class="btn-primary">Create Account</button>
+      <p class="auth-switch">Already have an account? <a href="#" id="go-login">Log in</a></p>
+    </div>
+  </div>
+</div>
+
+<!-- ══ MAIN APP ══ -->
+<div id="app" class="hidden">
+
+  <!-- ── SIDEBAR / CHAT LIST ── -->
+  <div id="sidebar">
+    <div class="sidebar-header">
+      <div class="sidebar-logo"><img src="icon.svg" alt="K" class="sidebar-logo-img"/>Kay-Messenger</div>
+      <div class="sidebar-actions">
+        <button class="icon-btn" id="profile-btn" title="Profile">⚙️</button>
+      </div>
+    </div>
+
+    <!-- Unread Banner -->
+    <div id="unread-banner" class="unread-banner hidden">
+      <button id="unread-banner-close" class="unread-banner-close">✕</button>
+      <p id="unread-banner-text" class="unread-banner-title">0 unread messages</p>
+      <button id="unread-banner-view" class="unread-banner-view">View</button>
+    </div>
+
+    <div class="search-wrap">
+      <input id="search-input" type="text" placeholder="🔍  Search or start new chat"/>
+    </div>
+
+    <div id="search-results" class="search-results hidden"></div>
+
+    <div class="tabs">
+      <button class="tab active" data-tab="chats" id="top-tab">Chats</button>
+      <button class="tab-action" id="tab-action-btn">+ Add</button>
+    </div>
+
+    <div id="chat-list" class="conv-list"></div>
+    <div id="group-list" class="conv-list hidden"></div>
+  </div>
+
+  <!-- ══ CALENDAR / REMINDERS FULL SCREEN ══ -->
+  <div id="cal-screen" class="cal-screen">
+
+    <div class="cal-screen-header">
+      <h2 id="cal-month-title">July 2025</h2>
+      <div class="cal-nav-btns">
+        <button id="cal-prev">‹</button>
+        <button id="cal-next">›</button>
+      </div>
+    </div>
+
+    <div class="cal-grid-head">
+      <span>SUN</span><span>MON</span><span>TUE</span>
+      <span>WED</span><span>THU</span><span>FRI</span><span>SAT</span>
+    </div>
+
+    <div id="cal-grid" class="cal-grid"></div>
+
+    <div class="cal-reminders-panel">
+      <div class="reminders-title-row">
+        <div>
+          <span id="reminders-date-label">Reminders</span>
+          <div class="reminders-date-sub" id="reminders-date-sub">Tap a day to view</div>
+        </div>
+        <button id="add-reminder-btn" class="add-reminder-btn">＋ Add</button>
+      </div>
+      <div id="reminders-list" class="reminders-list"></div>
+    </div>
+
+  </div>
+
+  <!-- ══ ADD REMINDER MODAL ══ -->
+  <div id="reminder-modal" class="reminder-modal hidden">
+    <div class="reminder-modal-box">
+      <div class="modal-handle"></div>
+      <h3>New Reminder</h3>
+      <div class="field">
+        <label>What's the reminder?</label>
+        <input id="reminder-text" type="text" placeholder="e.g. Call mom, Go for a run…" maxlength="120"/>
+      </div>
+      <div class="field">
+        <label>Time (optional)</label>
+        <input id="reminder-time" type="time"/>
+      </div>
+      <div class="field">
+        <label>Colour</label>
+        <div class="color-picker-row" id="color-picker-row"></div>
+      </div>
+      <div class="reminder-modal-actions">
+        <button id="reminder-cancel">Cancel</button>
+        <button id="reminder-save">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── CHAT WINDOW ── -->
+  <div id="chat-window" class="chat-window">
+    <!-- Empty state -->
+    <div id="empty-state" class="empty-state">
+      <img src="icon.svg" alt="" class="empty-icon"/>
+      <h3>Kay-Messenger</h3>
+      <p>Select a chat or search for someone to start messaging</p>
+    </div>
+
+    <!-- Active chat -->
+    <div id="active-chat" class="hidden">
+      <div class="chat-header">
+        <button class="back-btn" id="back-btn">‹</button>
+        <div class="chat-header-info" id="chat-header-info">
+          <div class="chat-av" id="chat-av">K</div>
+          <div>
+            <div class="chat-name" id="chat-name">Name</div>
+            <div class="chat-status" id="chat-status">online</div>
+          </div>
+        </div>
+        <div class="chat-header-actions">
+          <button class="icon-btn" id="chat-info-btn">ℹ️</button>
+        </div>
+      </div>
+
+      <div id="messages-wrap" class="messages-wrap">
+        <div id="messages" class="messages"></div>
+      </div>
+
+      <div id="typing-indicator" class="typing-indicator hidden">
+        <div class="typing-bubble"><span></span><span></span><span></span></div>
+        <span id="typing-text"></span>
+      </div>
+
+      <div class="input-area">
+        <button class="icon-btn emoji-open" id="emoji-open">😊</button>
+        <div class="input-wrap">
+          <textarea id="msg-input" placeholder="Message" rows="1" autocomplete="off"></textarea>
+        </div>
+        <button id="send-btn" class="send-btn">
+          <svg viewBox="0 0 24 24" fill="currentColor" width="22" height="22"><path d="M2 21l21-9L2 3v7l15 2-15 2v7z"/></svg>
+        </button>
+      </div>
+
+      <div id="emoji-picker" class="emoji-picker hidden"></div>
+    </div>
+  </div>
+
+  <!-- ── PROFILE SCREEN ── -->
+  <div id="profile-drawer" class="profile-screen hidden">
+
+    <!-- Close button -->
+    <button class="profile-screen-close" id="close-profile">✕</button>
+
+    <!-- Card -->
+    <div class="profile-card">
+
+      <!-- Hero photo -->
+      <div class="profile-card-photo-wrap">
+        <div class="profile-card-photo" id="profile-av-display"></div>
+        <label class="profile-card-photo-btn" for="avatar-upload">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><circle cx="12" cy="12" r="3"/><path d="M20.4 14.5A9 9 0 1 1 9.5 3.6"/><path d="M18 2l4 4-8 8H10v-4z"/></svg>
+        </label>
+        <input type="file" id="avatar-upload" accept="image/*" class="hidden"/>
+        <!-- gradient fade at bottom -->
+        <div class="profile-card-fade"></div>
+      </div>
+
+      <!-- Info below photo -->
+      <div class="profile-card-info">
+        <div class="profile-card-name-row">
+          <h2 class="profile-card-name" id="profile-card-name">Your Name</h2>
+          <span class="profile-card-badge">✓</span>
+        </div>
+        <p class="profile-card-status" id="profile-card-status">Hey there! I am using Kay-Messenger</p>
+
+        <!-- Stats row -->
+        <div class="profile-card-stats">
+          <div class="profile-stat">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="16" height="16"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
+            <span id="profile-stat-contacts">0</span>
+          </div>
+          <div class="profile-stat">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="16" height="16"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            <span id="profile-stat-messages">0</span>
+          </div>
+          <button class="profile-edit-btn" id="profile-edit-btn">Edit ✎</button>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- Edit form (hidden by default) -->
+    <div class="profile-edit-form hidden" id="profile-edit-form">
+      <div class="field">
+        <label>Display Name</label>
+        <input id="profile-name" type="text"/>
+      </div>
+      <div class="field">
+        <label>Username</label>
+        <input id="profile-username" type="text" disabled/>
+      </div>
+      <div class="field">
+        <label>Status</label>
+        <input id="profile-status" type="text" maxlength="80"/>
+      </div>
+      <button id="save-profile-btn" class="btn-primary">Save Changes</button>
+    </div>
+
+    <!-- Actions -->
+    <div class="profile-actions">
+      <button id="logout-btn" class="btn-logout">Log Out</button>
+      <button id="delete-account-btn" class="btn-delete-account">Delete Account</button>
+    </div>
+
+    <!-- Delete confirmation modal -->
+    <div id="delete-modal" class="delete-modal hidden">
+      <div class="delete-modal-box">
+        <div class="delete-modal-icon">⚠️</div>
+        <h3>Delete Account</h3>
+        <p>This action is <strong>permanent</strong>. Your account, messages and all data will be gone forever.</p>
+        <div class="delete-modal-actions">
+          <button id="delete-cancel">Cancel</button>
+          <button id="delete-confirm">Yes, Delete Forever</button>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- ── NEW GROUP DRAWER ── -->
+  <div id="group-drawer" class="drawer hidden">
+    <div class="drawer-header">
+      <button class="drawer-close" id="close-group">✕</button>
+      <h3>New Group</h3>
+    </div>
+    <div class="profile-fields">
+      <div class="field">
+        <label>Group Name</label>
+        <input id="group-name-input" type="text" placeholder="Enter group name"/>
+      </div>
+      <div class="field">
+        <label>Add Members (search)</label>
+        <input id="group-member-search" type="text" placeholder="Search users…"/>
+        <div id="group-member-results" class="search-results"></div>
+      </div>
+      <div id="selected-members" class="selected-members"></div>
+    </div>
+    <button id="create-group-btn" class="btn-primary">Create Group</button>
+  </div>
+
+  <!-- ── CHAT INFO DRAWER ── -->
+  <div id="info-drawer" class="drawer hidden">
+    <div class="drawer-header">
+      <button class="drawer-close" id="close-info">✕</button>
+      <h3 id="info-title">Info</h3>
+    </div>
+    <div id="info-content" class="info-content"></div>
+  </div>
+
+  <div id="overlay" class="overlay hidden"></div>
+
+  <!-- ── BOTTOM NAV ── -->
+  <div id="bottom-nav">
+    <div class="bnav-pill">
+      <button class="bnav-btn active" data-tab="chats" id="bnav-chats">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" width="22" height="22"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <span class="bnav-label">Chats</span>
+      </button>
+      <button class="bnav-btn" data-tab="groups" id="bnav-groups">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" width="22" height="22"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <span class="bnav-label">Groups</span>
+      </button>
+      <button class="bnav-btn" id="bnav-notifications">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" width="22" height="22"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+        <span class="bnav-label">Notifications</span>
+      </button>
+      <button class="bnav-btn" id="bnav-profile">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" width="22" height="22"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg>
+        <span class="bnav-label">Profile</span>
+      </button>
+    </div>
+    <button class="bnav-action" id="bnav-search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="22" height="22"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+    </button>
+  </div>
+
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script src="app.js"></script>
+<script>
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }
+</script>
+</body>
+</html>
