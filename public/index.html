@@ -181,6 +181,7 @@
           </div>
         </div>
         <div class="chat-header-actions">
+          <button class="icon-btn" id="chat-search-btn" title="Search">🔍</button>
           <button class="icon-btn" id="chat-info-btn">ℹ️</button>
         </div>
       </div>
@@ -194,8 +195,25 @@
         <span id="typing-text"></span>
       </div>
 
+      <!-- Reply preview bar -->
+      <div id="reply-bar" class="reply-bar hidden">
+        <div class="reply-bar-content">
+          <div class="reply-bar-label">Replying to</div>
+          <div class="reply-bar-text" id="reply-bar-text"></div>
+        </div>
+        <button id="reply-bar-cancel" class="reply-bar-cancel">✕</button>
+      </div>
+
+      <!-- Chat search bar -->
+      <div id="chat-search-bar" class="chat-search-bar hidden">
+        <input id="chat-search-input" type="text" placeholder="Search in chat…" autocomplete="off"/>
+        <button id="chat-search-close" class="icon-btn">✕</button>
+      </div>
+
       <div class="input-area">
         <button class="icon-btn emoji-open" id="emoji-open">😊</button>
+        <button class="icon-btn" id="attach-btn" title="Send image">📎</button>
+        <input type="file" id="image-upload" accept="image/*" class="hidden"/>
         <div class="input-wrap">
           <textarea id="msg-input" placeholder="Message" rows="1" autocomplete="off"></textarea>
         </div>
@@ -263,10 +281,49 @@
         <input id="profile-username" type="text" disabled/>
       </div>
       <div class="field">
-        <label>Status</label>
+        <label>Bio / Status Text</label>
         <input id="profile-status" type="text" maxlength="80"/>
       </div>
+      <div class="field">
+        <label>Presence</label>
+        <select id="profile-presence">
+          <option value="Available">🟢 Available</option>
+          <option value="Busy">🟠 Busy</option>
+          <option value="Away">🟡 Away</option>
+          <option value="Do Not Disturb">🔴 Do Not Disturb</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Custom Status (optional)</label>
+        <input id="profile-custom-status" type="text" maxlength="60" placeholder="e.g. In a meeting, On vacation…"/>
+      </div>
       <button id="save-profile-btn" class="btn-primary">Save Changes</button>
+
+      <!-- Change Password section -->
+      <div class="pw-section-title">Change Password</div>
+      <div class="field">
+        <label>Current Password</label>
+        <div class="pw-wrap">
+          <input id="pw-current" type="password" placeholder="Current password" autocomplete="current-password"/>
+          <button class="pw-toggle" data-target="pw-current">👁</button>
+        </div>
+      </div>
+      <div class="field">
+        <label>New Password</label>
+        <div class="pw-wrap">
+          <input id="pw-new" type="password" placeholder="New password" autocomplete="new-password"/>
+          <button class="pw-toggle" data-target="pw-new">👁</button>
+        </div>
+      </div>
+      <div class="field">
+        <label>Confirm New Password</label>
+        <div class="pw-wrap">
+          <input id="pw-confirm" type="password" placeholder="Confirm password" autocomplete="new-password"/>
+          <button class="pw-toggle" data-target="pw-confirm">👁</button>
+        </div>
+      </div>
+      <div id="pw-error" class="auth-error hidden"></div>
+      <button id="save-password-btn" class="btn-primary">Update Password</button>
     </div>
 
     <!-- Actions -->
@@ -318,6 +375,13 @@
       <h3 id="info-title">Info</h3>
     </div>
     <div id="info-content" class="info-content"></div>
+  </div>
+
+  <!-- ── REACTION PICKER POPUP ── -->
+  <div id="reaction-picker" class="reaction-picker hidden">
+    <div class="reaction-picker-emojis" id="reaction-picker-emojis"></div>
+    <button class="reaction-action-btn reaction-reply-btn" id="ctx-reply-btn">↩ Reply</button>
+    <button class="reaction-action-btn reaction-delete-btn hidden" id="ctx-delete-btn">🗑 Delete</button>
   </div>
 
   <div id="overlay" class="overlay hidden"></div>

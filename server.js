@@ -15,6 +15,7 @@ const io = new Server(server, { cors: { origin: '*' } });
 
 const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET || 'kay-messenger-secret-2024';
+const MONGODB_URI = process.env.MONGODB_URI || null;
 
 app.use(cors());
 app.use(express.json());
@@ -28,18 +29,21 @@ const storage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, uploadsDir),
   filename: (req, file, cb) => cb(null, uuidv4() + path.extname(file.originalname)),
 });
-const upload = multer({ storage, limits: { fileSize: 5 * 1024 * 1024 } });
+const upload = multer({ storage, limits: { fileSize: 10 * 1024 * 1024 } });
 
-// ── In-memory DB (replace with real DB in production) ──
+// ══════════════════════════════════════════
+// ── Database Layer (JSON fallback / MongoDB)
+// ══════════════════════════════════════════
+
+// ── In-memory + JSON fallback DB ──
 const db = {
-  users: {},        // id -> user
-  usersByName: {},  // username -> id
-  messages: {},     // conversationId -> [messages]
-  groups: {},       // groupId -> group
-  notifications: {},// userId -> [notifications]
+  users: {},
+  usersByName: {},
+  messages: {},
+  groups: {},
+  notifications: {},
 };
 
-// ── Helpers ──
 function saveDB() {
   try {
     fs.writeFileSync(path.join(__dirname, 'db.json'), JSON.stringify(db, null, 2));
@@ -53,11 +57,191 @@ function loadDB() {
     Object.assign(db, loaded);
   } catch {}
 }
-loadDB();
 
-function convId(a, b) {
-  return [a, b].sort().join('__');
+// MongoDB collections (set when connected)
+let mongoDb = null;
+let usersCol = null;
+let messagesCol = null;
+let groupsCol = null;
+let usingMongo = false;
+
+async function initMongo() {
+  if (!MONGODB_URI) return false;
+  try {
+    const { MongoClient } = require('mongodb');
+    const client = new MongoClient(MONGODB_URI);
+    await client.connect();
+    mongoDb = client.db();
+    usersCol = mongoDb.collection('users');
+    messagesCol = mongoDb.collection('messages');
+    groupsCol = mongoDb.collection('groups');
+    // indexes
+    await usersCol.createIndex({ username: 1 }, { unique: true });
+    await messagesCol.createIndex({ conversationId: 1 });
+    await groupsCol.createIndex({ id: 1 }, { unique: true });
+    usingMongo = true;
+    console.log('MongoDB connected');
+    return true;
+  } catch (e) {
+    console.error('MongoDB connection failed, falling back to JSON file db:', e.message);
+    return false;
+  }
 }
+
+// ── Unified DB API ──
+// Each function abstracts over JSON or Mongo.
+// For simplicity, when using Mongo, messages are stored as { conversationId, ...msgFields }
+
+async function dbGetUser(id) {
+  if (usingMongo) {
+    const u = await usersCol.findOne({ id });
+    return u || null;
+  }
+  return db.users[id] || null;
+}
+
+async function dbGetUserByName(username) {
+  if (usingMongo) {
+    return await usersCol.findOne({ username: username.toLowerCase() });
+  }
+  const id = db.usersByName[username.toLowerCase()];
+  return id ? db.users[id] : null;
+}
+
+async function dbSaveUser(user) {
+  if (usingMongo) {
+    await usersCol.replaceOne({ id: user.id }, user, { upsert: true });
+  } else {
+    db.users[user.id] = user;
+    db.usersByName[user.username] = user.id;
+    saveDB();
+  }
+}
+
+async function dbDeleteUser(id) {
+  if (usingMongo) {
+    const u = await usersCol.findOne({ id });
+    if (u) await usersCol.deleteOne({ id });
+  } else {
+    const u = db.users[id];
+    if (u) {
+      delete db.usersByName[u.username];
+      delete db.users[id];
+      saveDB();
+    }
+  }
+}
+
+async function dbSearchUsers(q, excludeId) {
+  if (usingMongo) {
+    return await usersCol.find({
+      id: { $ne: excludeId },
+      $or: [
+        { username: { $regex: q, $options: 'i' } },
+        { displayName: { $regex: q, $options: 'i' } },
+      ]
+    }).limit(10).toArray();
+  }
+  return Object.values(db.users)
+    .filter(u => u.id !== excludeId && (u.username.includes(q) || u.displayName.toLowerCase().includes(q)))
+    .slice(0, 10);
+}
+
+async function dbGetMessages(cid) {
+  if (usingMongo) {
+    return await messagesCol.find({ conversationId: cid }).sort({ timestamp: 1 }).toArray();
+  }
+  return db.messages[cid] || [];
+}
+
+async function dbSaveMessage(cid, msg) {
+  if (usingMongo) {
+    await messagesCol.insertOne({ conversationId: cid, ...msg });
+  } else {
+    if (!db.messages[cid]) db.messages[cid] = [];
+    db.messages[cid].push(msg);
+    saveDB();
+  }
+}
+
+async function dbUpdateMessage(cid, msgId, update) {
+  if (usingMongo) {
+    await messagesCol.updateOne({ conversationId: cid, id: msgId }, { $set: update });
+  } else {
+    const msgs = db.messages[cid] || [];
+    const m = msgs.find(x => x.id === msgId);
+    if (m) Object.assign(m, update);
+    saveDB();
+  }
+}
+
+async function dbDeleteMessage(cid, msgId) {
+  if (usingMongo) {
+    await messagesCol.updateOne(
+      { conversationId: cid, id: msgId },
+      { $set: { deleted: true, text: '', imageUrl: null } }
+    );
+  } else {
+    const msgs = db.messages[cid] || [];
+    const m = msgs.find(x => x.id === msgId);
+    if (m) { m.deleted = true; m.text = ''; m.imageUrl = null; }
+    saveDB();
+  }
+}
+
+async function dbMarkRead(cid, userId) {
+  if (usingMongo) {
+    await messagesCol.updateMany(
+      { conversationId: cid, readBy: { $ne: userId } },
+      { $push: { readBy: userId } }
+    );
+  } else {
+    const msgs = db.messages[cid] || [];
+    msgs.forEach(m => {
+      if (!m.readBy) m.readBy = [];
+      if (!m.readBy.includes(userId)) m.readBy.push(userId);
+    });
+    saveDB();
+  }
+}
+
+async function dbGetGroup(gid) {
+  if (usingMongo) return await groupsCol.findOne({ id: gid });
+  return db.groups[gid] || null;
+}
+
+async function dbGetGroupsForUser(userId) {
+  if (usingMongo) return await groupsCol.find({ members: userId }).toArray();
+  return Object.values(db.groups).filter(g => g.members.includes(userId));
+}
+
+async function dbSaveGroup(group) {
+  if (usingMongo) {
+    await groupsCol.replaceOne({ id: group.id }, group, { upsert: true });
+  } else {
+    db.groups[group.id] = group;
+    saveDB();
+  }
+}
+
+async function dbGetConversations(myId) {
+  if (usingMongo) {
+    // find all message docs that belong to DM conversations involving myId
+    const cidDocs = await messagesCol.aggregate([
+      { $match: { conversationId: { $regex: myId }, $expr: { $not: { $regexMatch: { input: '$conversationId', regex: '^group_' } } } } },
+      { $group: { _id: '$conversationId', lastMsg: { $last: '$$ROOT' }, count: { $sum: 1 } } }
+    ]).toArray();
+    return cidDocs;
+  }
+  const convs = [];
+  Object.keys(db.messages).forEach(cid => {
+    if (cid.includes(myId) && !cid.startsWith('group_')) convs.push(cid);
+  });
+  return convs;
+}
+
+// ── Helpers ──
+function convId(a, b) { return [a, b].sort().join('__'); }
 
 function authMiddleware(req, res, next) {
   const token = req.headers.authorization?.split(' ')[1];
@@ -70,191 +254,299 @@ function authMiddleware(req, res, next) {
   }
 }
 
-// ── Delete account route ──
-app.delete('/api/me', authMiddleware, (req, res) => {
-  const uid = req.user.id;
-  const user = db.users[uid];
-  if (!user) return res.status(404).json({ error: 'Not found' });
-  Object.values(db.groups).forEach(g => { g.members = g.members.filter(id => id !== uid); });
-  Object.keys(db.messages).forEach(cid => { if (cid.includes(uid)) delete db.messages[cid]; });
-  delete db.usersByName[user.username];
-  delete db.users[uid];
-  saveDB();
-  io.emit('user-deleted', uid);
-  res.json({ success: true });
-});
+function safeUser(user) {
+  if (!user) return null;
+  const { password, ...safe } = user;
+  return safe;
+}
 
-// ── Auth Routes ──
+// ══════════════════════════════════════════
+// ── Auth Routes
+// ══════════════════════════════════════════
+
 app.post('/api/register', async (req, res) => {
   const { username, password, displayName } = req.body;
   if (!username || !password) return res.status(400).json({ error: 'Username and password required' });
-  if (db.usersByName[username.toLowerCase()]) return res.status(400).json({ error: 'Username taken' });
+  const existing = await dbGetUserByName(username);
+  if (existing) return res.status(400).json({ error: 'Username taken' });
 
   const id = uuidv4();
   const hash = await bcrypt.hash(password, 10);
   const user = {
     id, username: username.toLowerCase(), displayName: displayName || username,
-    password: hash, avatar: null, status: 'Hey there! I am using Kay-Messenger',
+    password: hash, avatar: null,
+    status: 'Hey there! I am using Kay-Messenger',
+    presenceStatus: 'Available',
+    customStatusText: '',
+    blockedUsers: [],
     createdAt: Date.now(), online: false, lastSeen: null,
   };
-  db.users[id] = user;
-  db.usersByName[username.toLowerCase()] = id;
-  saveDB();
+  await dbSaveUser(user);
 
   const token = jwt.sign({ id, username: user.username }, JWT_SECRET, { expiresIn: '30d' });
-  const { password: _, ...safeUser } = user;
-  res.json({ token, user: safeUser });
+  res.json({ token, user: safeUser(user) });
 });
 
 app.post('/api/login', async (req, res) => {
   const { username, password } = req.body;
-  const uid = db.usersByName[username?.toLowerCase()];
-  if (!uid) return res.status(400).json({ error: 'User not found' });
-  const user = db.users[uid];
+  const user = await dbGetUserByName(username);
+  if (!user) return res.status(400).json({ error: 'User not found' });
   const match = await bcrypt.compare(password, user.password);
   if (!match) return res.status(400).json({ error: 'Wrong password' });
 
-  const token = jwt.sign({ id: uid, username: user.username }, JWT_SECRET, { expiresIn: '30d' });
-  const { password: _, ...safeUser } = user;
-  res.json({ token, user: safeUser });
+  const token = jwt.sign({ id: user.id, username: user.username }, JWT_SECRET, { expiresIn: '30d' });
+  res.json({ token, user: safeUser(user) });
 });
 
-// ── User Routes ──
-app.get('/api/me', authMiddleware, (req, res) => {
-  const user = db.users[req.user.id];
+// ══════════════════════════════════════════
+// ── User Routes
+// ══════════════════════════════════════════
+
+app.get('/api/me', authMiddleware, async (req, res) => {
+  const user = await dbGetUser(req.user.id);
   if (!user) return res.status(404).json({ error: 'Not found' });
-  const { password, ...safe } = user;
-  res.json(safe);
+  res.json(safeUser(user));
 });
 
-app.patch('/api/me', authMiddleware, (req, res) => {
-  const user = db.users[req.user.id];
+app.patch('/api/me', authMiddleware, async (req, res) => {
+  const user = await dbGetUser(req.user.id);
   if (!user) return res.status(404).json({ error: 'Not found' });
-  const { displayName, status } = req.body;
-  if (displayName) user.displayName = displayName;
+  const { displayName, status, presenceStatus, customStatusText } = req.body;
+  if (displayName !== undefined) user.displayName = displayName;
   if (status !== undefined) user.status = status;
-  saveDB();
-  const { password, ...safe } = user;
-  res.json(safe);
+  if (presenceStatus !== undefined) user.presenceStatus = presenceStatus;
+  if (customStatusText !== undefined) user.customStatusText = customStatusText;
+  await dbSaveUser(user);
+  res.json(safeUser(user));
 });
 
-app.post('/api/me/avatar', authMiddleware, upload.single('avatar'), (req, res) => {
-  const user = db.users[req.user.id];
+// ── Password change ──
+app.post('/api/me/password', authMiddleware, async (req, res) => {
+  const { currentPassword, newPassword } = req.body;
+  if (!currentPassword || !newPassword) return res.status(400).json({ error: 'Missing fields' });
+  if (newPassword.length < 6) return res.status(400).json({ error: 'New password must be at least 6 characters' });
+  const user = await dbGetUser(req.user.id);
+  if (!user) return res.status(404).json({ error: 'Not found' });
+  const match = await bcrypt.compare(currentPassword, user.password);
+  if (!match) return res.status(400).json({ error: 'Current password is incorrect' });
+  user.password = await bcrypt.hash(newPassword, 10);
+  await dbSaveUser(user);
+  res.json({ success: true });
+});
+
+app.post('/api/me/avatar', authMiddleware, upload.single('avatar'), async (req, res) => {
+  const user = await dbGetUser(req.user.id);
   if (!user || !req.file) return res.status(400).json({ error: 'Failed' });
   user.avatar = '/uploads/' + req.file.filename;
-  saveDB();
+  await dbSaveUser(user);
   res.json({ avatar: user.avatar });
 });
 
-app.get('/api/users/search', authMiddleware, (req, res) => {
+// ── Block / Unblock ──
+app.get('/api/me/blocked', authMiddleware, async (req, res) => {
+  const user = await dbGetUser(req.user.id);
+  if (!user) return res.status(404).json({ error: 'Not found' });
+  const blocked = user.blockedUsers || [];
+  const users = await Promise.all(blocked.map(uid => dbGetUser(uid)));
+  res.json(users.filter(Boolean).map(safeUser));
+});
+
+app.post('/api/me/block/:uid', authMiddleware, async (req, res) => {
+  const user = await dbGetUser(req.user.id);
+  if (!user) return res.status(404).json({ error: 'Not found' });
+  const target = await dbGetUser(req.params.uid);
+  if (!target) return res.status(404).json({ error: 'User not found' });
+  if (!user.blockedUsers) user.blockedUsers = [];
+  if (!user.blockedUsers.includes(req.params.uid)) {
+    user.blockedUsers.push(req.params.uid);
+    await dbSaveUser(user);
+  }
+  res.json({ success: true });
+});
+
+app.delete('/api/me/block/:uid', authMiddleware, async (req, res) => {
+  const user = await dbGetUser(req.user.id);
+  if (!user) return res.status(404).json({ error: 'Not found' });
+  user.blockedUsers = (user.blockedUsers || []).filter(id => id !== req.params.uid);
+  await dbSaveUser(user);
+  res.json({ success: true });
+});
+
+// ── Delete account ──
+app.delete('/api/me', authMiddleware, async (req, res) => {
+  const uid = req.user.id;
+  const user = await dbGetUser(uid);
+  if (!user) return res.status(404).json({ error: 'Not found' });
+  const groups = await dbGetGroupsForUser(uid);
+  for (const g of groups) {
+    g.members = g.members.filter(id => id !== uid);
+    await dbSaveGroup(g);
+  }
+  await dbDeleteUser(uid);
+  io.emit('user-deleted', uid);
+  res.json({ success: true });
+});
+
+app.get('/api/users/search', authMiddleware, async (req, res) => {
   const q = (req.query.q || '').toLowerCase();
   if (!q) return res.json([]);
-  const results = Object.values(db.users)
-    .filter(u => u.id !== req.user.id && (u.username.includes(q) || u.displayName.toLowerCase().includes(q)))
-    .slice(0, 10)
-    .map(({ password, ...u }) => u);
-  res.json(results);
+  const results = await dbSearchUsers(q, req.user.id);
+  res.json(results.slice(0, 10).map(safeUser));
 });
 
-app.get('/api/users/:id', authMiddleware, (req, res) => {
-  const user = db.users[req.params.id];
+app.get('/api/users/:id', authMiddleware, async (req, res) => {
+  const user = await dbGetUser(req.params.id);
   if (!user) return res.status(404).json({ error: 'Not found' });
-  const { password, ...safe } = user;
-  res.json(safe);
+  res.json(safeUser(user));
 });
 
-// ── DM Routes ──
-app.get('/api/conversations', authMiddleware, (req, res) => {
+// ── Image upload ──
+app.post('/api/upload-image', authMiddleware, upload.single('image'), (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'No file' });
+  const imageUrl = '/uploads/' + req.file.filename;
+  res.json({ imageUrl });
+});
+
+// ══════════════════════════════════════════
+// ── DM Routes
+// ══════════════════════════════════════════
+
+app.get('/api/conversations', authMiddleware, async (req, res) => {
   const myId = req.user.id;
   const convs = [];
-  Object.keys(db.messages).forEach(cid => {
-    if (cid.includes(myId) && !cid.startsWith('group_')) {
+  if (usingMongo) {
+    const cidDocs = await dbGetConversations(myId);
+    for (const doc of cidDocs) {
+      const cid = doc._id;
       const otherId = cid.split('__').find(id => id !== myId);
-      const other = db.users[otherId];
-      if (!other) return;
-      const msgs = db.messages[cid] || [];
+      const other = await dbGetUser(otherId);
+      if (!other) continue;
+      const msgs = await dbGetMessages(cid);
       const last = msgs[msgs.length - 1] || null;
       const unread = msgs.filter(m => !m.readBy?.includes(myId) && m.senderId !== myId).length;
-      const { password, ...safeOther } = other;
-      convs.push({ id: cid, user: safeOther, lastMessage: last, unread });
+      convs.push({ id: cid, user: safeUser(other), lastMessage: last, unread });
     }
-  });
+  } else {
+    for (const cid of Object.keys(db.messages)) {
+      if (!cid.includes(myId) || cid.startsWith('group_')) continue;
+      const otherId = cid.split('__').find(id => id !== myId);
+      const other = await dbGetUser(otherId);
+      if (!other) continue;
+      const msgs = await dbGetMessages(cid);
+      const last = msgs[msgs.length - 1] || null;
+      const unread = msgs.filter(m => !m.readBy?.includes(myId) && m.senderId !== myId).length;
+      convs.push({ id: cid, user: safeUser(other), lastMessage: last, unread });
+    }
+  }
   convs.sort((a, b) => (b.lastMessage?.timestamp || 0) - (a.lastMessage?.timestamp || 0));
   res.json(convs);
 });
 
-app.get('/api/messages/:userId', authMiddleware, (req, res) => {
+app.get('/api/messages/:userId', authMiddleware, async (req, res) => {
   const cid = convId(req.user.id, req.params.userId);
-  const msgs = db.messages[cid] || [];
-  // mark as read
-  msgs.forEach(m => { if (!m.readBy) m.readBy = []; if (!m.readBy.includes(req.user.id)) m.readBy.push(req.user.id); });
-  saveDB();
+  const msgs = await dbGetMessages(cid);
+  await dbMarkRead(cid, req.user.id);
   res.json(msgs);
 });
 
-app.post('/api/messages/:userId', authMiddleware, (req, res) => {
+app.post('/api/messages/:userId', authMiddleware, async (req, res) => {
   const { text } = req.body;
   if (!text?.trim()) return res.status(400).json({ error: 'Empty message' });
   const cid = convId(req.user.id, req.params.userId);
-  if (!db.messages[cid]) db.messages[cid] = [];
   const msg = {
     id: uuidv4(), senderId: req.user.id, text: text.trim(),
     timestamp: Date.now(), readBy: [req.user.id],
   };
-  db.messages[cid].push(msg);
-  saveDB();
+  await dbSaveMessage(cid, msg);
   res.json(msg);
 });
 
-// ── Group Routes ──
-app.post('/api/groups', authMiddleware, (req, res) => {
+// ── Message delete ──
+app.delete('/api/messages/:msgId', authMiddleware, async (req, res) => {
+  const { cid } = req.query;
+  if (!cid) return res.status(400).json({ error: 'cid required' });
+  const msgs = await dbGetMessages(cid);
+  const msg = msgs.find(m => m.id === req.params.msgId);
+  if (!msg) return res.status(404).json({ error: 'Not found' });
+  if (msg.senderId !== req.user.id) return res.status(403).json({ error: 'Not your message' });
+  await dbDeleteMessage(cid, req.params.msgId);
+  io.emit('msg-deleted', { msgId: req.params.msgId, cid });
+  res.json({ success: true });
+});
+
+// ── Message reaction ──
+app.post('/api/messages/:msgId/react', authMiddleware, async (req, res) => {
+  const { cid, emoji } = req.body;
+  if (!cid || !emoji) return res.status(400).json({ error: 'cid and emoji required' });
+  const msgs = await dbGetMessages(cid);
+  const msg = msgs.find(m => m.id === req.params.msgId);
+  if (!msg) return res.status(404).json({ error: 'Not found' });
+  if (!msg.reactions) msg.reactions = {};
+  if (!msg.reactions[emoji]) msg.reactions[emoji] = [];
+  const uid = req.user.id;
+  const idx = msg.reactions[emoji].indexOf(uid);
+  if (idx >= 0) {
+    msg.reactions[emoji].splice(idx, 1);
+    if (msg.reactions[emoji].length === 0) delete msg.reactions[emoji];
+  } else {
+    msg.reactions[emoji].push(uid);
+  }
+  await dbUpdateMessage(cid, msg.id, { reactions: msg.reactions });
+  io.emit('msg-reaction', { msgId: msg.id, cid, reactions: msg.reactions });
+  res.json({ reactions: msg.reactions });
+});
+
+// ══════════════════════════════════════════
+// ── Group Routes
+// ══════════════════════════════════════════
+
+app.post('/api/groups', authMiddleware, async (req, res) => {
   const { name, memberIds } = req.body;
   if (!name) return res.status(400).json({ error: 'Group name required' });
   const gid = 'group_' + uuidv4();
   const members = [...new Set([req.user.id, ...(memberIds || [])])];
   const group = { id: gid, name, createdBy: req.user.id, members, avatar: null, createdAt: Date.now() };
-  db.groups[gid] = group;
-  db.messages[gid] = [];
-  saveDB();
+  await dbSaveGroup(group);
   res.json(group);
 });
 
-app.get('/api/groups', authMiddleware, (req, res) => {
+app.get('/api/groups', authMiddleware, async (req, res) => {
   const myId = req.user.id;
-  const groups = Object.values(db.groups)
-    .filter(g => g.members.includes(myId))
-    .map(g => {
-      const msgs = db.messages[g.id] || [];
-      const last = msgs[msgs.length - 1] || null;
-      const unread = msgs.filter(m => !m.readBy?.includes(myId) && m.senderId !== myId).length;
-      return { ...g, lastMessage: last, unread };
-    });
-  groups.sort((a, b) => (b.lastMessage?.timestamp || 0) - (a.lastMessage?.timestamp || 0));
-  res.json(groups);
+  const groups = await dbGetGroupsForUser(myId);
+  const result = [];
+  for (const g of groups) {
+    const msgs = await dbGetMessages(g.id);
+    const last = msgs[msgs.length - 1] || null;
+    const unread = msgs.filter(m => !m.readBy?.includes(myId) && m.senderId !== myId).length;
+    result.push({ ...g, lastMessage: last, unread });
+  }
+  result.sort((a, b) => (b.lastMessage?.timestamp || 0) - (a.lastMessage?.timestamp || 0));
+  res.json(result);
 });
 
-app.get('/api/groups/:gid/messages', authMiddleware, (req, res) => {
-  const group = db.groups[req.params.gid];
+app.get('/api/groups/:gid/messages', authMiddleware, async (req, res) => {
+  const group = await dbGetGroup(req.params.gid);
   if (!group || !group.members.includes(req.user.id)) return res.status(403).json({ error: 'Forbidden' });
-  const msgs = db.messages[req.params.gid] || [];
-  msgs.forEach(m => { if (!m.readBy) m.readBy = []; if (!m.readBy.includes(req.user.id)) m.readBy.push(req.user.id); });
-  saveDB();
+  const msgs = await dbGetMessages(req.params.gid);
+  await dbMarkRead(req.params.gid, req.user.id);
   res.json(msgs);
 });
 
-app.post('/api/groups/:gid/messages', authMiddleware, (req, res) => {
-  const group = db.groups[req.params.gid];
+app.post('/api/groups/:gid/messages', authMiddleware, async (req, res) => {
+  const group = await dbGetGroup(req.params.gid);
   if (!group || !group.members.includes(req.user.id)) return res.status(403).json({ error: 'Forbidden' });
   const { text } = req.body;
   if (!text?.trim()) return res.status(400).json({ error: 'Empty' });
   const msg = { id: uuidv4(), senderId: req.user.id, text: text.trim(), timestamp: Date.now(), readBy: [req.user.id] };
-  db.messages[group.id].push(msg);
-  saveDB();
+  await dbSaveMessage(group.id, msg);
   res.json(msg);
 });
 
-// ── Socket.io ──
-const onlineUsers = {}; // userId -> socketId
+// ══════════════════════════════════════════
+// ── Socket.io
+// ══════════════════════════════════════════
+
+const onlineUsers = {};
 
 io.use((socket, next) => {
   const token = socket.handshake.auth.token;
@@ -267,50 +559,64 @@ io.use((socket, next) => {
   }
 });
 
-io.on('connection', (socket) => {
+io.on('connection', async (socket) => {
   const userId = socket.user.id;
   onlineUsers[userId] = socket.id;
-  db.users[userId].online = true;
-  db.users[userId].lastSeen = null;
-  saveDB();
+
+  const userObj = await dbGetUser(userId);
+  if (userObj) {
+    userObj.online = true;
+    userObj.lastSeen = null;
+    await dbSaveUser(userObj);
+  }
   io.emit('user-online', userId);
 
   // Join group rooms
-  Object.values(db.groups).forEach(g => {
-    if (g.members.includes(userId)) socket.join(g.id);
-  });
+  const groups = await dbGetGroupsForUser(userId);
+  groups.forEach(g => socket.join(g.id));
 
   // DM message
-  socket.on('dm', ({ toId, text }) => {
-    if (!text?.trim() || !db.users[toId]) return;
+  socket.on('dm', async ({ toId, text, type, imageUrl, replyTo }) => {
+    if (!db.users && !usingMongo) return;
+    const recipient = await dbGetUser(toId);
+    if (!recipient) return;
+    // Block check
+    if ((recipient.blockedUsers || []).includes(userId)) return;
     const cid = convId(userId, toId);
-    if (!db.messages[cid]) db.messages[cid] = [];
-    const msg = { id: uuidv4(), senderId: userId, text: text.trim(), timestamp: Date.now(), readBy: [userId] };
-    db.messages[cid].push(msg);
-    saveDB();
-    // send to recipient if online
+    const msg = {
+      id: uuidv4(), senderId: userId,
+      text: (text || '').trim(),
+      type: type || 'text',
+      imageUrl: imageUrl || null,
+      replyTo: replyTo || null,
+      timestamp: Date.now(), readBy: [userId],
+    };
+    await dbSaveMessage(cid, msg);
     const recipientSocket = onlineUsers[toId];
     if (recipientSocket) io.to(recipientSocket).emit('dm', { from: userId, msg, cid });
     socket.emit('dm-sent', { toId, msg, cid });
   });
 
   // Group message
-  socket.on('group-msg', ({ gid, text }) => {
-    const group = db.groups[gid];
-    if (!group || !group.members.includes(userId) || !text?.trim()) return;
-    const msg = { id: uuidv4(), senderId: userId, text: text.trim(), timestamp: Date.now(), readBy: [userId] };
-    db.messages[gid].push(msg);
-    saveDB();
+  socket.on('group-msg', async ({ gid, text, type, imageUrl, replyTo }) => {
+    const group = await dbGetGroup(gid);
+    if (!group || !group.members.includes(userId)) return;
+    if (!(text?.trim()) && type !== 'image') return;
+    const msg = {
+      id: uuidv4(), senderId: userId,
+      text: (text || '').trim(),
+      type: type || 'text',
+      imageUrl: imageUrl || null,
+      replyTo: replyTo || null,
+      timestamp: Date.now(), readBy: [userId],
+    };
+    await dbSaveMessage(gid, msg);
     io.to(gid).emit('group-msg', { gid, msg });
   });
 
   // Read receipt
-  socket.on('read', ({ cid }) => {
-    const msgs = db.messages[cid];
-    if (!msgs) return;
-    msgs.forEach(m => { if (!m.readBy) m.readBy = []; if (!m.readBy.includes(userId)) m.readBy.push(userId); });
-    saveDB();
-    // notify sender
+  socket.on('read', async ({ cid }) => {
+    await dbMarkRead(cid, userId);
     const otherUserId = cid.startsWith('group_') ? null : cid.split('__').find(id => id !== userId);
     if (otherUserId && onlineUsers[otherUserId]) {
       io.to(onlineUsers[otherUserId]).emit('read', { cid, by: userId });
@@ -328,15 +634,22 @@ io.on('connection', (socket) => {
     if (gid) socket.to(gid).emit('stop-typing', { fromId: userId, gid });
   });
 
-  socket.on('disconnect', () => {
+  socket.on('disconnect', async () => {
     delete onlineUsers[userId];
-    if (db.users[userId]) {
-      db.users[userId].online = false;
-      db.users[userId].lastSeen = Date.now();
-      saveDB();
+    const u = await dbGetUser(userId);
+    if (u) {
+      u.online = false;
+      u.lastSeen = Date.now();
+      await dbSaveUser(u);
+      io.emit('user-offline', { userId, lastSeen: u.lastSeen });
     }
-    io.emit('user-offline', { userId, lastSeen: db.users[userId]?.lastSeen });
   });
 });
 
-server.listen(PORT, () => console.log(`Kay-Messenger running on http://localhost:${PORT}`));
+// ── Start ──
+async function start() {
+  await initMongo();
+  if (!usingMongo) loadDB();
+  server.listen(PORT, () => console.log(`Kay-Messenger running on http://localhost:${PORT}`));
+}
+start();

@@ -1,6 +1,15 @@
 // ══ Kay-Messenger Frontend ══
 
 const EMOJIS = ['😀','😂','😍','🥰','😎','🤩','😭','😡','🤔','😴','👍','👎','❤️','🔥','✨','🎉','😊','🙏','💪','🤣','😅','😇','🤗','😏','🥳','😬','🤯','😤','🤭','😈','👀','💀','🫡','🫠','🤌','💯','🚀','🌈','🎵','🏆','😆','🫶','💙','💜','🖤','🤍','💛','💚','❤️‍🔥','🫂'];
+const REACTION_EMOJIS = ['❤️','😂','👍','😮','😢','😡'];
+
+// Presence status colours
+const PRESENCE_COLORS = {
+  'Available': '#34c759',
+  'Busy': '#ff9500',
+  'Away': '#ffcc00',
+  'Do Not Disturb': '#ff3b30',
+};
 
 // ── State ──
 let token = localStorage.getItem('km_token');
@@ -15,6 +24,10 @@ let lastRenderedSender = null;
 let lastRenderedDate = null;
 let typingEmitted = false;
 let typingTimer2 = null;
+let replyingTo = null;          // { id, text, senderName }
+let contextMenuMsg = null;      // message obj currently in context menu
+let chatSearchActive = false;
+let chatSearchQuery = '';
 
 // ── API ──
 async function api(method, path, body) {
@@ -60,6 +73,14 @@ const unreadBanner      = document.getElementById('unread-banner');
 const unreadBannerText  = document.getElementById('unread-banner-text');
 const unreadBannerClose = document.getElementById('unread-banner-close');
 const unreadBannerView  = document.getElementById('unread-banner-view');
+const replyBar      = document.getElementById('reply-bar');
+const replyBarText  = document.getElementById('reply-bar-text');
+const replyBarCancel = document.getElementById('reply-bar-cancel');
+const reactionPicker = document.getElementById('reaction-picker');
+const chatSearchBar  = document.getElementById('chat-search-bar');
+const chatSearchInput = document.getElementById('chat-search-input');
+const chatSearchClose = document.getElementById('chat-search-close');
+const chatSearchBtn   = document.getElementById('chat-search-btn');
 
 // ── Helpers ──
 function esc(str) {
@@ -90,7 +111,12 @@ function timeAgo(ts) {
 }
 function convId(a, b) { return [a,b].sort().join('__'); }
 
-// ── Navigation (simple, no width checks) ──
+function presenceDot(status) {
+  const color = PRESENCE_COLORS[status] || '#34c759';
+  return `<span class="presence-dot" style="background:${color}" title="${esc(status||'Available')}"></span>`;
+}
+
+// ── Navigation ──
 function goToChat() {
   sidebar.setAttribute('data-view', 'hidden');
   chatWindow.setAttribute('data-view', 'active');
@@ -105,13 +131,23 @@ function goToList() {
   activeChat.classList.add('hidden');
 }
 
-// ── Password toggle ──
+// ── Password toggle (auth forms) ──
 document.querySelectorAll('.pw-toggle').forEach(btn => {
   btn.addEventListener('click', () => {
     const inp = document.getElementById(btn.dataset.target);
     inp.type = inp.type === 'password' ? 'text' : 'password';
     btn.textContent = inp.type === 'password' ? '👁' : '🙈';
   });
+});
+// profile form pw toggles added dynamically — use delegation
+document.addEventListener('click', e => {
+  if (e.target.classList.contains('pw-toggle')) {
+    const inp = document.getElementById(e.target.dataset.target);
+    if (inp) {
+      inp.type = inp.type === 'password' ? 'text' : 'password';
+      e.target.textContent = inp.type === 'password' ? '👁' : '🙈';
+    }
+  }
 });
 
 // ── Auth switch ──
@@ -165,11 +201,11 @@ function showErr(el, msg) {
 async function enterApp() {
   authScreen.classList.add('hidden');
   appEl.classList.remove('hidden');
-  // start on list view
   sidebar.setAttribute('data-view', 'active');
   chatWindow.setAttribute('data-view', 'hidden');
   updateProfileDisplay();
   buildEmojiPicker();
+  buildReactionPicker();
   connectSocket();
   await loadConversations();
   await loadGroups();
@@ -203,7 +239,7 @@ function connectSocket() {
       updateUnreadBanner();
     }
     refreshConversations();
-    if (currentChat?.type !== 'dm' || currentChat.id !== from) showNotification(msg.text);
+    if (currentChat?.type !== 'dm' || currentChat.id !== from) showNotification(msg.text || '📷 Image');
   });
 
   socket.on('dm-sent', ({ toId, msg }) => {
@@ -220,7 +256,7 @@ function connectSocket() {
       updateUnreadBanner();
     }
     refreshGroups();
-    if (!(currentChat?.type === 'group' && currentChat.id === gid)) showNotification(msg.text);
+    if (!(currentChat?.type === 'group' && currentChat.id === gid)) showNotification(msg.text || '📷 Image');
   });
 
   socket.on('read', () => {
@@ -253,6 +289,41 @@ function connectSocket() {
   socket.on('stop-typing', ({ fromId, gid }) => {
     if (gid && currentChat?.id === gid) hideTyping();
     else if (!gid && currentChat?.type === 'dm' && currentChat.id === fromId) hideTyping();
+  });
+
+  // Message deleted
+  socket.on('msg-deleted', ({ msgId, cid }) => {
+    if (!currentChat) return;
+    const currentCid = currentChat.type === 'dm' ? convId(me.id, currentChat.id) : currentChat.id;
+    if (cid !== currentCid) return;
+    const row = messagesEl.querySelector(`[data-msg-id="${msgId}"]`);
+    if (row) {
+      const bubble = row.querySelector('.bubble');
+      if (bubble) {
+        bubble.classList.add('deleted');
+        // Remove image if present
+        const imgEl = bubble.querySelector('.msg-image');
+        if (imgEl) imgEl.remove();
+        // Remove reply quote if present
+        const rq = bubble.querySelector('.reply-quote');
+        if (rq) rq.remove();
+        // Clear reactions
+        const reactEl = row.querySelector('.msg-reactions');
+        if (reactEl) reactEl.remove();
+        // Set deleted text
+        const textEl = bubble.querySelector('.bubble-text');
+        if (textEl) textEl.innerHTML = '<em>This message was deleted</em>';
+      }
+    }
+  });
+
+  // Reaction update
+  socket.on('msg-reaction', ({ msgId, cid, reactions }) => {
+    if (!currentChat) return;
+    const currentCid = currentChat.type === 'dm' ? convId(me.id, currentChat.id) : currentChat.id;
+    if (cid !== currentCid) return;
+    const row = messagesEl.querySelector(`[data-msg-id="${msgId}"]`);
+    if (row) updateReactionsEl(row, reactions);
   });
 }
 
@@ -292,6 +363,10 @@ function renderConvList(convs) {
     div.className = 'conv-item';
     div.dataset.uid = c.user.id;
     if (currentChat?.type === 'dm' && currentChat.id === c.user.id) div.classList.add('active');
+    const lastPreview = c.lastMessage
+      ? (c.lastMessage.deleted ? '<em>Deleted message</em>' : c.lastMessage.type === 'image' ? '📷 Image' : esc(c.lastMessage.text))
+      : 'No messages yet';
+    const pDot = c.user.presenceStatus ? presenceDot(c.user.presenceStatus) : '';
     div.innerHTML = `
       <div class="conv-av">
         ${avatarEl(c.user.displayName, c.user.avatar)}
@@ -299,10 +374,10 @@ function renderConvList(convs) {
       </div>
       <div class="conv-body">
         <div class="conv-top">
-          <span class="conv-name">${esc(c.user.displayName)}</span>
+          <span class="conv-name">${pDot}${esc(c.user.displayName)}</span>
           <span class="conv-time">${c.lastMessage ? formatTime(c.lastMessage.timestamp) : ''}</span>
         </div>
-        <div class="conv-preview">${c.lastMessage ? esc(c.lastMessage.text) : 'No messages yet'}</div>
+        <div class="conv-preview">${lastPreview}</div>
       </div>
       ${c.unread > 0 ? `<div class="unread-badge">${c.unread}</div>` : ''}
     `;
@@ -328,6 +403,9 @@ function renderGroupList(groups) {
     div.className = 'conv-item';
     div.dataset.gid = g.id;
     if (currentChat?.type === 'group' && currentChat.id === g.id) div.classList.add('active');
+    const lastPreview = g.lastMessage
+      ? (g.lastMessage.deleted ? '<em>Deleted message</em>' : g.lastMessage.type === 'image' ? '📷 Image' : esc(g.lastMessage.text))
+      : 'No messages yet';
     div.innerHTML = `
       <div class="conv-av" style="background:#007aff;color:#fff;font-size:20px">👥</div>
       <div class="conv-body">
@@ -335,7 +413,7 @@ function renderGroupList(groups) {
           <span class="conv-name">${esc(g.name)}</span>
           <span class="conv-time">${g.lastMessage ? formatTime(g.lastMessage.timestamp) : ''}</span>
         </div>
-        <div class="conv-preview">${g.lastMessage ? esc(g.lastMessage.text) : 'No messages yet'}</div>
+        <div class="conv-preview">${lastPreview}</div>
       </div>
       ${g.unread > 0 ? `<div class="unread-badge">${g.unread}</div>` : ''}
     `;
@@ -365,6 +443,8 @@ async function openDM(user) {
   messagesEl.innerHTML = '';
   hideTyping();
   typingText.textContent = user.displayName + ' is typing…';
+  cancelReply();
+  closeChatSearch();
   goToChat();
   try {
     const msgs = await api('GET', `/api/messages/${user.id}`);
@@ -390,6 +470,8 @@ async function openGroup(group) {
   messagesEl.innerHTML = '';
   hideTyping();
   typingText.textContent = 'Someone is typing…';
+  cancelReply();
+  closeChatSearch();
   goToChat();
   try {
     const msgs = await api('GET', `/api/groups/${group.id}/messages`);
@@ -422,6 +504,8 @@ function appendMessage(msg, isOut) {
 
   const row = document.createElement('div');
   row.className = `msg-row ${isOut ? 'out' : 'in'}${isCont ? ' cont' : ''}`;
+  row.dataset.msgId = msg.id;
+  row.dataset.senderId = msg.senderId;
 
   const avEl = document.createElement('div');
   avEl.className = 'msg-av';
@@ -447,7 +531,28 @@ function appendMessage(msg, isOut) {
 
   const bubble = document.createElement('div');
   bubble.className = 'bubble';
-  bubble.textContent = msg.text;
+  if (msg.deleted) bubble.classList.add('deleted');
+
+  // Reply quote
+  if (msg.replyTo && !msg.deleted) {
+    const rq = document.createElement('div');
+    rq.className = 'reply-quote';
+    rq.innerHTML = `<span class="reply-quote-name">${esc(msg.replyTo.senderName)}</span><span class="reply-quote-text">${msg.replyTo.type === 'image' ? '📷 Image' : esc(msg.replyTo.text)}</span>`;
+    bubble.appendChild(rq);
+  }
+
+  // Message content
+  const textEl = document.createElement('div');
+  textEl.className = 'bubble-text';
+  if (msg.deleted) {
+    textEl.innerHTML = '<em>This message was deleted</em>';
+  } else if (msg.type === 'image' && msg.imageUrl) {
+    textEl.innerHTML = `<img src="${esc(msg.imageUrl)}" class="msg-image" alt="image"/>`;
+    if (msg.text) textEl.innerHTML += `<div>${esc(msg.text)}</div>`;
+  } else {
+    textEl.textContent = msg.text || '';
+  }
+  bubble.appendChild(textEl);
 
   const isRead = msg.readBy && msg.readBy.length > 1;
   const meta = document.createElement('div');
@@ -455,11 +560,219 @@ function appendMessage(msg, isOut) {
   meta.innerHTML = `<span class="bubble-time">${formatTime(msg.timestamp)}</span>${isOut ? `<span class="tick${isRead?' read':''}">✓✓</span>` : ''}`;
   bubble.appendChild(meta);
   col.appendChild(bubble);
+
+  // Reactions display
+  const reactEl = document.createElement('div');
+  reactEl.className = 'msg-reactions';
+  col.appendChild(reactEl);
+  if (msg.reactions && Object.keys(msg.reactions).length > 0) {
+    updateReactionsEl(row, msg.reactions);
+  }
+
   if (!isOut) row.appendChild(avEl);
   row.appendChild(col);
   messagesEl.appendChild(row);
+
+  // Long-press / hold to open context menu
+  if (!msg.deleted) {
+    attachHoldHandler(row, msg, isOut);
+  }
+
+  // Image tap to view full
+  const imgEl = bubble.querySelector('.msg-image');
+  if (imgEl) {
+    imgEl.addEventListener('click', () => {
+      window.open(imgEl.src, '_blank');
+    });
+  }
+
   scrollBottom();
 }
+
+// ── Context menu / hold ──
+function attachHoldHandler(row, msg, isOut) {
+  let holdTimer = null;
+
+  const startHold = (e) => {
+    holdTimer = setTimeout(() => {
+      e.preventDefault();
+      openContextMenu(row, msg, isOut);
+    }, 500);
+  };
+  const cancelHold = () => clearTimeout(holdTimer);
+
+  row.addEventListener('pointerdown', startHold);
+  row.addEventListener('pointerup', cancelHold);
+  row.addEventListener('pointermove', cancelHold);
+  row.addEventListener('pointercancel', cancelHold);
+  row.addEventListener('contextmenu', e => { e.preventDefault(); openContextMenu(row, msg, isOut); });
+}
+
+function openContextMenu(row, msg, isOut) {
+  contextMenuMsg = msg;
+  const deleteBtn = document.getElementById('ctx-delete-btn');
+  const replyBtn = document.getElementById('ctx-reply-btn');
+
+  // Only sender can delete
+  if (isOut && !msg.deleted) {
+    deleteBtn.classList.remove('hidden');
+  } else {
+    deleteBtn.classList.add('hidden');
+  }
+
+  // Position near row
+  const rect = row.getBoundingClientRect();
+  reactionPicker.classList.remove('hidden');
+  const pickerH = 90;
+  let top = rect.top - pickerH - 8;
+  if (top < 8) top = rect.bottom + 8;
+  reactionPicker.style.top = top + 'px';
+  reactionPicker.style.left = '50%';
+  reactionPicker.style.transform = 'translateX(-50%)';
+
+  overlay.classList.remove('hidden');
+}
+
+function closeContextMenu() {
+  reactionPicker.classList.add('hidden');
+  overlay.classList.add('hidden');
+  contextMenuMsg = null;
+}
+
+// Reply from context menu
+document.getElementById('ctx-reply-btn').addEventListener('pointerup', () => {
+  if (!contextMenuMsg) return;
+  closeContextMenu();
+  startReply(contextMenuMsg);
+});
+
+// Delete from context menu
+document.getElementById('ctx-delete-btn').addEventListener('pointerup', async () => {
+  if (!contextMenuMsg) return;
+  const msg = contextMenuMsg;
+  closeContextMenu();
+  const cid = currentChat.type === 'dm' ? convId(me.id, currentChat.id) : currentChat.id;
+  try {
+    await fetch(`/api/messages/${msg.id}?cid=${encodeURIComponent(cid)}`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer ' + token }
+    });
+  } catch(e) { alert('Failed to delete: ' + e.message); }
+});
+
+// Build reaction picker emojis
+function buildReactionPicker() {
+  const container = document.getElementById('reaction-picker-emojis');
+  REACTION_EMOJIS.forEach(em => {
+    const btn = document.createElement('button');
+    btn.className = 'reaction-emoji-btn';
+    btn.textContent = em;
+    btn.addEventListener('pointerup', async () => {
+      if (!contextMenuMsg) return;
+      const msg = contextMenuMsg;
+      closeContextMenu();
+      const cid = currentChat.type === 'dm' ? convId(me.id, currentChat.id) : currentChat.id;
+      try {
+        const data = await api('POST', `/api/messages/${msg.id}/react`, { cid, emoji: em });
+        const row = messagesEl.querySelector(`[data-msg-id="${msg.id}"]`);
+        if (row) updateReactionsEl(row, data.reactions);
+      } catch(e) { console.error(e); }
+    });
+    container.appendChild(btn);
+  });
+}
+
+function updateReactionsEl(row, reactions) {
+  let reactEl = row.querySelector('.msg-reactions');
+  if (!reactEl) {
+    reactEl = document.createElement('div');
+    reactEl.className = 'msg-reactions';
+    const col = row.querySelector('.msg-col');
+    if (col) col.appendChild(reactEl);
+  }
+  reactEl.innerHTML = '';
+  if (!reactions) return;
+  Object.entries(reactions).forEach(([emoji, users]) => {
+    if (!users || users.length === 0) return;
+    const chip = document.createElement('button');
+    chip.className = 'reaction-chip' + (users.includes(me.id) ? ' mine' : '');
+    chip.innerHTML = `${emoji}<span>${users.length}</span>`;
+    chip.title = users.length + ' reaction(s)';
+    chip.addEventListener('pointerup', async () => {
+      const msg = row.dataset.msgId;
+      const cid = currentChat.type === 'dm' ? convId(me.id, currentChat.id) : currentChat.id;
+      try {
+        const data = await api('POST', `/api/messages/${msg}/react`, { cid, emoji });
+        updateReactionsEl(row, data.reactions);
+      } catch(e) { console.error(e); }
+    });
+    reactEl.appendChild(chip);
+  });
+}
+
+// ── Reply ──
+function startReply(msg) {
+  replyingTo = {
+    id: msg.id,
+    text: msg.type === 'image' ? '📷 Image' : (msg.text || ''),
+    senderName: msg.senderId === me.id ? 'You' : (document.querySelector(`[data-msg-id="${msg.id}"] .msg-sender`)?.textContent || msg.senderId),
+    type: msg.type || 'text'
+  };
+  replyBarText.textContent = replyingTo.senderName + ': ' + replyingTo.text;
+  replyBar.classList.remove('hidden');
+  msgInput.focus();
+}
+
+function cancelReply() {
+  replyingTo = null;
+  replyBar.classList.add('hidden');
+}
+
+replyBarCancel.addEventListener('pointerup', cancelReply);
+
+// ── Chat search ──
+chatSearchBtn.addEventListener('pointerup', () => {
+  chatSearchActive = !chatSearchActive;
+  if (chatSearchActive) {
+    chatSearchBar.classList.remove('hidden');
+    chatSearchInput.focus();
+  } else {
+    closeChatSearch();
+  }
+});
+
+chatSearchClose.addEventListener('pointerup', closeChatSearch);
+
+function closeChatSearch() {
+  chatSearchActive = false;
+  chatSearchBar.classList.add('hidden');
+  chatSearchInput.value = '';
+  // Remove highlights
+  document.querySelectorAll('.msg-row').forEach(r => r.classList.remove('search-hidden', 'search-highlight'));
+}
+
+chatSearchInput.addEventListener('input', () => {
+  const q = chatSearchInput.value.trim().toLowerCase();
+  chatSearchQuery = q;
+  document.querySelectorAll('.msg-row').forEach(row => {
+    if (!q) {
+      row.classList.remove('search-hidden', 'search-highlight');
+      return;
+    }
+    const textEl = row.querySelector('.bubble-text');
+    const text = textEl ? textEl.textContent.toLowerCase() : '';
+    if (text.includes(q)) {
+      row.classList.remove('search-hidden');
+      row.classList.add('search-highlight');
+    } else {
+      row.classList.add('search-hidden');
+      row.classList.remove('search-highlight');
+    }
+  });
+  // Scroll to first match
+  const first = messagesEl.querySelector('.msg-row.search-highlight');
+  if (first) first.scrollIntoView({ behavior: 'smooth', block: 'center' });
+});
 
 function scrollBottom() {
   const wrap = document.getElementById('messages-wrap');
@@ -472,13 +785,15 @@ function sendMessage() {
   if (!text || !currentChat) return;
   msgInput.value = '';
   autoResize();
+  const payload = { text, replyTo: replyingTo || null };
   if (currentChat.type === 'dm') {
-    socket.emit('dm', { toId: currentChat.id, text });
+    socket.emit('dm', { toId: currentChat.id, ...payload });
     socket.emit('stop-typing', { toId: currentChat.id });
   } else {
-    socket.emit('group-msg', { gid: currentChat.id, text });
+    socket.emit('group-msg', { gid: currentChat.id, ...payload });
     socket.emit('stop-typing', { gid: currentChat.id });
   }
+  cancelReply();
   typingEmitted = false;
   emojiPicker.classList.add('hidden');
 }
@@ -507,6 +822,35 @@ function autoResize() {
   msgInput.style.height = Math.min(msgInput.scrollHeight, 120) + 'px';
 }
 
+// ── Image attach ──
+document.getElementById('attach-btn').addEventListener('pointerup', () => {
+  document.getElementById('image-upload').click();
+});
+
+document.getElementById('image-upload').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (!file || !currentChat) return;
+  e.target.value = '';
+  const form = new FormData();
+  form.append('image', file);
+  try {
+    const r = await fetch('/api/upload-image', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token },
+      body: form
+    });
+    const data = await r.json();
+    if (!data.imageUrl) throw new Error('Upload failed');
+    const payload = { type: 'image', imageUrl: data.imageUrl, text: '', replyTo: replyingTo || null };
+    if (currentChat.type === 'dm') {
+      socket.emit('dm', { toId: currentChat.id, ...payload });
+    } else {
+      socket.emit('group-msg', { gid: currentChat.id, ...payload });
+    }
+    cancelReply();
+  } catch(e) { alert('Image upload failed: ' + e.message); }
+});
+
 // ── Emoji ──
 function buildEmojiPicker() {
   EMOJIS.forEach(em => {
@@ -518,7 +862,7 @@ function buildEmojiPicker() {
 }
 document.getElementById('emoji-open').addEventListener('pointerup', () => emojiPicker.classList.toggle('hidden'));
 
-// ── Search ──
+// ── Sidebar search ──
 let searchTimer = null;
 searchInput.addEventListener('input', () => {
   clearTimeout(searchTimer);
@@ -535,7 +879,7 @@ searchInput.addEventListener('input', () => {
         div.innerHTML = `
           <div class="search-av">${avatarEl(u.displayName, u.avatar)}</div>
           <div>
-            <div class="search-name">${esc(u.displayName)}</div>
+            <div class="search-name">${presenceDot(u.presenceStatus)}${esc(u.displayName)}</div>
             <div class="search-user">@${esc(u.username)}</div>
           </div>`;
         div.addEventListener('pointerup', () => {
@@ -565,7 +909,7 @@ document.querySelectorAll('.tab').forEach(tab => {
   });
 });
 
-// ── Tab action button (+ Add / Create Group) ──
+// ── Tab action button ──
 let currentTabView = 'chats';
 const tabActionBtn = document.getElementById('tab-action-btn');
 
@@ -687,7 +1031,6 @@ function closeProfileScreen() {
 function updateProfileDisplay() {
   if (!me) return;
 
-  // Big photo / avatar
   const photoEl = document.getElementById('profile-av-display');
   if (me.avatar) {
     photoEl.innerHTML = `<img src="${me.avatar}" alt=""/>`;
@@ -696,16 +1039,18 @@ function updateProfileDisplay() {
     photoEl.textContent = (me.displayName || me.username || '?')[0].toUpperCase();
   }
 
-  // Card name + status
   document.getElementById('profile-card-name').textContent = me.displayName || me.username;
   document.getElementById('profile-card-status').textContent = me.status || 'Hey there! I am using Kay-Messenger';
 
-  // Edit form fields
   document.getElementById('profile-name').value = me.displayName || '';
   document.getElementById('profile-username').value = me.username || '';
   document.getElementById('profile-status').value = me.status || '';
 
-  // Stats — count convs and groups
+  const presenceEl = document.getElementById('profile-presence');
+  if (presenceEl) presenceEl.value = me.presenceStatus || 'Available';
+  const customEl = document.getElementById('profile-custom-status');
+  if (customEl) customEl.value = me.customStatusText || '';
+
   api('GET', '/api/conversations').then(convs => {
     document.getElementById('profile-stat-contacts').textContent = convs.length;
   }).catch(() => {});
@@ -726,11 +1071,39 @@ document.getElementById('profile-edit-btn').addEventListener('pointerup', () => 
 document.getElementById('save-profile-btn').addEventListener('pointerup', async () => {
   const displayName = document.getElementById('profile-name').value.trim();
   const status = document.getElementById('profile-status').value.trim();
+  const presenceStatus = document.getElementById('profile-presence').value;
+  const customStatusText = document.getElementById('profile-custom-status').value.trim();
   try {
-    me = await api('PATCH', '/api/me', { displayName, status });
+    me = await api('PATCH', '/api/me', { displayName, status, presenceStatus, customStatusText });
     updateProfileDisplay();
     document.getElementById('profile-edit-form').classList.add('hidden');
   } catch(e) { alert(e.message); }
+});
+
+// ── Password change ──
+document.getElementById('save-password-btn').addEventListener('pointerup', async () => {
+  const currentPassword = document.getElementById('pw-current').value;
+  const newPassword = document.getElementById('pw-new').value;
+  const confirmPassword = document.getElementById('pw-confirm').value;
+  const pwErr = document.getElementById('pw-error');
+
+  if (!currentPassword || !newPassword || !confirmPassword) {
+    return showErr(pwErr, 'Fill in all password fields');
+  }
+  if (newPassword !== confirmPassword) {
+    return showErr(pwErr, 'New passwords do not match');
+  }
+  if (newPassword.length < 6) {
+    return showErr(pwErr, 'New password must be at least 6 characters');
+  }
+  try {
+    await api('POST', '/api/me/password', { currentPassword, newPassword });
+    document.getElementById('pw-current').value = '';
+    document.getElementById('pw-new').value = '';
+    document.getElementById('pw-confirm').value = '';
+    pwErr.classList.add('hidden');
+    alert('Password updated successfully');
+  } catch(e) { showErr(pwErr, e.message); }
 });
 
 document.getElementById('avatar-upload').addEventListener('change', async (e) => {
@@ -821,12 +1194,35 @@ document.getElementById('chat-info-btn').addEventListener('pointerup', async () 
   if (currentChat.type === 'dm') {
     try {
       const user = await api('GET', `/api/users/${currentChat.id}`);
+      const isBlocked = (me.blockedUsers || []).includes(user.id);
+      const pDot = presenceDot(user.presenceStatus);
       infoContent.innerHTML = `
         <div class="info-av-big">${avatarEl(user.displayName, user.avatar)}</div>
-        <div class="info-name">${esc(user.displayName)}</div>
+        <div class="info-name">${pDot}${esc(user.displayName)}</div>
         <div class="info-sub">@${esc(user.username)}</div>
         <div class="info-row"><div class="info-row-label">Status</div><div class="info-row-val">${esc(user.status||'Hey there!')}</div></div>
-        <div class="info-row"><div class="info-row-label">Last Seen</div><div class="info-row-val">${onlineUsers.has(user.id)?'Online':timeAgo(user.lastSeen)}</div></div>`;
+        <div class="info-row"><div class="info-row-label">Presence</div><div class="info-row-val">${esc(user.presenceStatus||'Available')}${user.customStatusText ? ' — ' + esc(user.customStatusText) : ''}</div></div>
+        <div class="info-row"><div class="info-row-label">Last Seen</div><div class="info-row-val">${onlineUsers.has(user.id)?'Online':timeAgo(user.lastSeen)}</div></div>
+        <button id="block-user-btn" class="btn-block${isBlocked?' blocked':''}" data-uid="${user.id}">${isBlocked ? '🚫 Unblock User' : '🚫 Block User'}</button>`;
+      document.getElementById('block-user-btn').addEventListener('pointerup', async () => {
+        const btn = document.getElementById('block-user-btn');
+        const uid = btn.dataset.uid;
+        const blocked = btn.classList.contains('blocked');
+        try {
+          if (blocked) {
+            await fetch(`/api/me/block/${uid}`, { method: 'DELETE', headers: { Authorization: 'Bearer ' + token } });
+            me.blockedUsers = (me.blockedUsers||[]).filter(id => id !== uid);
+            btn.textContent = '🚫 Block User';
+            btn.classList.remove('blocked');
+          } else {
+            await api('POST', `/api/me/block/${uid}`);
+            if (!me.blockedUsers) me.blockedUsers = [];
+            me.blockedUsers.push(uid);
+            btn.textContent = '🚫 Unblock User';
+            btn.classList.add('blocked');
+          }
+        } catch(e) { alert(e.message); }
+      });
     } catch {}
   } else {
     try {
@@ -837,7 +1233,7 @@ document.getElementById('chat-info-btn').addEventListener('pointerup', async () 
       for (const uid of group.members) {
         try {
           const u = await api('GET', `/api/users/${uid}`);
-          memberHTML += `<div class="member-row"><div class="conv-av">${avatarEl(u.displayName,u.avatar)}</div><span>${esc(u.displayName)}${uid===me.id?' (you)':''}</span></div>`;
+          memberHTML += `<div class="member-row"><div class="conv-av">${avatarEl(u.displayName,u.avatar)}</div><span>${presenceDot(u.presenceStatus)}${esc(u.displayName)}${uid===me.id?' (you)':''}</span></div>`;
         } catch {}
       }
       infoContent.innerHTML = `
@@ -862,8 +1258,11 @@ function closeDrawer(drawer) {
   overlay.classList.add('hidden');
   setTimeout(() => drawer.classList.add('hidden'), 300);
 }
-overlay.addEventListener('pointerup', () => {
-  [profileDrawer, groupDrawer, infoDrawer].forEach(d => closeDrawer(d));
+overlay.addEventListener('pointerup', (e) => {
+  if (e.target === overlay) {
+    closeContextMenu();
+    [groupDrawer, infoDrawer].forEach(d => closeDrawer(d));
+  }
 });
 
 // -- CALENDAR / REMINDERS --
@@ -882,23 +1281,13 @@ const remindersDateLabel = document.getElementById('reminders-date-label');
 let calYear  = new Date().getFullYear();
 let calMonth = new Date().getMonth();
 let selectedDate = null;
-// reminders: { 'YYYY-MM-DD': [{text, time, color, done}] }
 let reminders = JSON.parse(localStorage.getItem('km_reminders') || '{}');
 
-// Color palette
 const REMINDER_COLORS = [
-  '#007aff', // blue
-  '#34c759', // green
-  '#ff3b30', // red
-  '#ff9500', // orange
-  '#af52de', // purple
-  '#ff2d55', // pink
-  '#5ac8fa', // light blue
-  '#ffcc00', // yellow
+  '#007aff','#34c759','#ff3b30','#ff9500','#af52de','#ff2d55','#5ac8fa','#ffcc00',
 ];
 let pickedColor = REMINDER_COLORS[0];
 
-// Build color picker swatches
 const colorPickerRow = document.getElementById('color-picker-row');
 REMINDER_COLORS.forEach(c => {
   const sw = document.createElement('button');
@@ -912,50 +1301,36 @@ REMINDER_COLORS.forEach(c => {
   colorPickerRow.appendChild(sw);
 });
 
-function saveReminders() {
-  localStorage.setItem('km_reminders', JSON.stringify(reminders));
-}
-
-function dateKey(y, m, d) {
-  return y + '-' + String(m + 1).padStart(2, '0') + '-' + String(d).padStart(2, '0');
-}
+function saveReminders() { localStorage.setItem('km_reminders', JSON.stringify(reminders)); }
+function dateKey(y, m, d) { return y + '-' + String(m + 1).padStart(2, '0') + '-' + String(d).padStart(2, '0'); }
 
 function renderCalendar() {
-  const months = ['January','February','March','April','May','June',
-                  'July','August','September','October','November','December'];
+  const months = ['January','February','March','April','May','June','July','August','September','October','November','December'];
   calMonthTitle.textContent = months[calMonth] + ' ' + calYear;
   calGrid.innerHTML = '';
-
   const firstDay    = new Date(calYear, calMonth, 1).getDay();
   const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
   const daysInPrev  = new Date(calYear, calMonth, 0).getDate();
   const today       = new Date();
 
-  // Prev month padding
   for (let i = firstDay - 1; i >= 0; i--) {
     const cell = document.createElement('div');
     cell.className = 'cal-day other-month';
     cell.innerHTML = '<span class="cal-day-num">' + (daysInPrev - i) + '</span>';
     calGrid.appendChild(cell);
   }
-
-  // Current month days
   for (let d = 1; d <= daysInMonth; d++) {
     const key          = dateKey(calYear, calMonth, d);
     const isToday      = today.getFullYear() === calYear && today.getMonth() === calMonth && today.getDate() === d;
     const isSel        = selectedDate === key;
     const dayReminders = (reminders[key] || []).filter(r => !r.done);
     const hasDone      = (reminders[key] || []).some(r => r.done);
-
     const cell = document.createElement('div');
     cell.className = 'cal-day' + (isToday ? ' today' : '') + (isSel ? ' selected' : '');
-
-    // Day number
     const numEl = document.createElement('span');
     numEl.className = 'cal-day-num';
     numEl.textContent = d;
     cell.appendChild(numEl);
-
     if (dayReminders.length > 0) {
       const preview = document.createElement('div');
       preview.className = 'cal-reminders-preview';
@@ -969,7 +1344,6 @@ function renderCalendar() {
       });
       cell.appendChild(preview);
     } else if (hasDone) {
-      // all done — show faint dot row
       const dotRow = document.createElement('div');
       dotRow.className = 'cal-dot-row';
       const dot = document.createElement('div');
@@ -979,7 +1353,6 @@ function renderCalendar() {
       dotRow.appendChild(dot);
       cell.appendChild(dotRow);
     }
-
     cell.addEventListener('pointerup', () => {
       selectedDate = key;
       renderCalendar();
@@ -987,8 +1360,6 @@ function renderCalendar() {
     });
     calGrid.appendChild(cell);
   }
-
-  // Next month padding
   const total     = firstDay + daysInMonth;
   const remaining = total % 7 === 0 ? 0 : 7 - (total % 7);
   for (let d = 1; d <= remaining; d++) {
@@ -1007,22 +1378,17 @@ function renderReminders() {
     remindersList.innerHTML = '<div class="no-reminders"><div class="no-reminders-icon">🗓️</div>Tap any day to see or add reminders</div>';
     return;
   }
-
   const d = new Date(selectedDate + 'T00:00:00');
   const today = new Date();
   const isToday = d.toDateString() === today.toDateString();
   remindersDateLabel.textContent = isToday ? 'Today' : d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
   dateSub.textContent = isToday ? d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }) : '';
-
   const list = reminders[selectedDate] || [];
   if (!list.length) {
     remindersList.innerHTML = '<div class="no-reminders"><div class="no-reminders-icon">✅</div>No reminders — tap <strong>+ Add</strong> to create one</div>';
     return;
   }
-
   remindersList.innerHTML = '';
-
-  // Sort: undone first, then by time
   const sorted = [...list].map((r, i) => ({ ...r, _i: i }));
   sorted.sort((a, b) => {
     if (a.done !== b.done) return a.done ? 1 : -1;
@@ -1031,21 +1397,17 @@ function renderReminders() {
     if (b.time) return 1;
     return 0;
   });
-
   sorted.forEach(r => {
     const i = r._i;
     const item = document.createElement('div');
     item.className = 'reminder-item' + (r.done ? ' done' : '');
-
     const bar = document.createElement('div');
     bar.className = 'reminder-color-bar';
     bar.style.background = r.color || REMINDER_COLORS[0];
-
     const body = document.createElement('div');
     body.className = 'reminder-body';
     body.innerHTML = '<div class="reminder-text">' + esc(r.text) + '</div>'
       + (r.time ? '<div class="reminder-time">🕐 ' + r.time + '</div>' : '');
-
     const doneBtn = document.createElement('button');
     doneBtn.className = 'reminder-done-btn';
     doneBtn.title = r.done ? 'Mark undone' : 'Mark done';
@@ -1056,7 +1418,6 @@ function renderReminders() {
       renderCalendar();
       renderReminders();
     });
-
     const delBtn = document.createElement('button');
     delBtn.className = 'reminder-delete';
     delBtn.title = 'Delete';
@@ -1068,7 +1429,6 @@ function renderReminders() {
       renderCalendar();
       renderReminders();
     });
-
     item.appendChild(bar);
     item.appendChild(body);
     item.appendChild(doneBtn);
@@ -1088,7 +1448,6 @@ document.getElementById('cal-next').addEventListener('pointerup', () => {
 
 addReminderBtn.addEventListener('pointerup', () => {
   if (!selectedDate) {
-    // Auto-select today
     const t = new Date();
     selectedDate = dateKey(t.getFullYear(), t.getMonth(), t.getDate());
     renderCalendar();
@@ -1110,19 +1469,13 @@ reminderSave.addEventListener('pointerup', () => {
   const txt = reminderText.value.trim();
   if (!txt) { reminderText.focus(); return; }
   if (!reminders[selectedDate]) reminders[selectedDate] = [];
-  reminders[selectedDate].push({
-    text: txt,
-    time: reminderTimeEl.value || null,
-    color: pickedColor,
-    done: false,
-  });
+  reminders[selectedDate].push({ text: txt, time: reminderTimeEl.value || null, color: pickedColor, done: false });
   saveReminders();
   reminderModal.classList.add('hidden');
   renderCalendar();
   renderReminders();
 });
 
-// Close modal on backdrop tap
 reminderModal.addEventListener('pointerup', (e) => {
   if (e.target === reminderModal) reminderModal.classList.add('hidden');
 });
@@ -1133,11 +1486,9 @@ const installBanner   = document.getElementById('install-banner');
 const installBtn      = document.getElementById('install-btn');
 const installDismiss  = document.getElementById('install-dismiss');
 
-// Android / Chrome — catch the native prompt
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
   deferredInstallPrompt = e;
-  // Only show if not already installed and not dismissed this session
   if (!window.matchMedia('(display-mode: standalone)').matches) {
     setTimeout(() => installBanner.classList.remove('hidden'), 3000);
   }
@@ -1151,18 +1502,13 @@ installBtn.addEventListener('pointerup', async () => {
     deferredInstallPrompt = null;
   }
 });
+installDismiss.addEventListener('pointerup', () => installBanner.classList.add('hidden'));
 
-installDismiss.addEventListener('pointerup', () => {
-  installBanner.classList.add('hidden');
-});
-
-// iOS Safari — show manual instructions banner after 4s
 const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
 const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone;
 if (isIOS && !isStandalone) {
   setTimeout(() => {
     installBanner.classList.remove('hidden');
-    // Change button to show iOS instructions
     installBtn.textContent = 'How?';
     installBtn.addEventListener('pointerup', () => {
       installBanner.classList.add('hidden');
@@ -1170,6 +1516,8 @@ if (isIOS && !isStandalone) {
     }, { once: true });
   }, 4000);
 }
+
+// ── Delete Account ──
 const deleteModal   = document.getElementById('delete-modal');
 const deleteConfirm = document.getElementById('delete-confirm');
 const deleteCancel  = document.getElementById('delete-cancel');
@@ -1177,30 +1525,22 @@ const deleteCancel  = document.getElementById('delete-cancel');
 document.getElementById('delete-account-btn').addEventListener('pointerup', () => {
   deleteModal.classList.remove('hidden');
 });
-
-deleteCancel.addEventListener('pointerup', () => {
-  deleteModal.classList.add('hidden');
-});
-
+deleteCancel.addEventListener('pointerup', () => deleteModal.classList.add('hidden'));
 deleteConfirm.addEventListener('pointerup', async () => {
   try {
     await api('DELETE', '/api/me');
-    // Clear everything locally
     localStorage.removeItem('km_token');
     localStorage.removeItem('km_reminders');
     token = null; me = null;
     if (socket) socket.disconnect();
     deleteModal.classList.add('hidden');
-    // Show goodbye notification
     if ('Notification' in window && Notification.permission === 'granted') {
       new Notification('Kay-Messenger', { body: 'Your account has been permanently deleted.', icon: '/icon.svg' });
     }
-    alert('Your account has been permanently deleted. You will need to create a new account to use Kay-Messenger.');
+    alert('Your account has been permanently deleted.');
     appEl.classList.add('hidden');
     authScreen.classList.remove('hidden');
     loginForm.classList.remove('hidden');
     registerForm.classList.add('hidden');
-  } catch(e) {
-    alert('Failed to delete account: ' + e.message);
-  }
+  } catch(e) { alert('Failed to delete account: ' + e.message); }
 });
